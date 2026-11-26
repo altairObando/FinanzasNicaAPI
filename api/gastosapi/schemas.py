@@ -195,6 +195,23 @@ class AccountMovementOut(ModelSchema):
         fields = "__all__"
 
 
+class AccountTransfer(Schema):
+    origin_id: int
+    destination_id: int
+    amount: Decimal
+    reference: str
+    mov_type: str = 'TX'
+    
+class AccountTransferOut(Schema):
+    origin_id: int
+    destination_id: int
+    amount: Decimal
+    destination_amount: Decimal
+    reference: str | None = None
+    tx_date: DateTime
+    origin_balance: Decimal
+    destination_balance: Decimal
+
 class BudgetIn(Schema):
     team_id: int
     name: str

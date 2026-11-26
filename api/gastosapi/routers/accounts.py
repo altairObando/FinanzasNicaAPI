@@ -1,4 +1,5 @@
 import logging
+from decimal import Decimal, ROUND_HALF_UP
 
 import requests
 from ninja import Router
@@ -18,6 +19,8 @@ from ..schemas import (
     AccountUpdate,
     AccountSummary,
     ExchangeRate,
+    AccountTransfer,
+    AccountTransferOut,
 )
 
 router = Router(tags=["Accounts"])
@@ -52,20 +55,51 @@ def account_summary(request, team_id: int | None = None):
     return summary
 
 
-@router.get('/exchange_rate', response=list[ExchangeRate])
-def exchange_rate(request):
+def _fetch_exchange_rates():
+    url = 'https://api.frankfurter.dev/v2/rates?base=nio'
     try:
-        url = 'https://api.frankfurter.dev/v2/rates?base=nio'
         response = requests.get(url=url, timeout=10)
         response.raise_for_status()
-        rates = response.json()
-        allowed_rates = ['USD', 'EUR', 'TWD', 'TND']
-        result = list(filter(lambda rate: rate.get('quote') in allowed_rates, rates))
-        return result
+        return response.json()
     except requests.exceptions.HTTPError as err:
         raise HttpError(err.response.status_code, "El servicio rechazó la petición")
     except requests.exceptions.RequestException:
         raise HttpError(503, "Error de comunicación con el servicio externo")
+
+
+def _exchange_rates_map():
+    """Devuelve {quote: rate} con NIO (base) implícito = 1."""
+    rates = _fetch_exchange_rates()
+    result = {}
+    for item in rates:
+        quote = item.get("quote")
+        rate = item.get("rate")
+        if quote and rate is not None:
+            try:
+                result[quote] = Decimal(str(rate))
+            except (ValueError, TypeError):
+                continue
+    result["NIO"] = Decimal("1")
+    return result
+
+
+def _convert(amount: Decimal, from_currency: str, to_currency: str, rates: dict[str, Decimal]) -> Decimal:
+    if from_currency == to_currency:
+        return amount
+    from_rate = rates.get(from_currency)
+    to_rate = rates.get(to_currency)
+    if from_rate is None or to_rate is None:
+        raise HttpError(400, f"No hay tasa de cambio disponible para {from_currency} -> {to_currency}")
+    # rate = cantidad de `quote` por 1 NIO: monto -> NIO -> moneda destino
+    in_nio = amount / from_rate
+    return in_nio * to_rate
+
+
+@router.get('/exchange_rate', response=list[ExchangeRate])
+def exchange_rate(request):
+    allowed_rates = ['USD', 'EUR', 'TWD', 'TND']
+    rates = _fetch_exchange_rates()
+    return [r for r in rates if r.get('quote') in allowed_rates]
 
 @router.post("/", response={201: AccountOut})
 def create_account(request, payload: AccountIn):
@@ -112,6 +146,95 @@ def delete_account(request, id: int):
     account = get_or_404(_accounts(request.auth), id)
     account.delete()
     return 204, None
+
+
+@router.post("/transfer", response={202: AccountTransferOut})
+def transfer(request, payload: AccountTransfer):
+    if payload.amount <= 0:
+        raise HttpError(400, "El monto debe ser mayor a cero")
+    if payload.origin_id == payload.destination_id:
+        raise HttpError(400, "No se puede transferir a la misma cuenta")
+
+    # Resolución inicial de cuentas (valida existencia y membresía del equipo).
+    accounts = _accounts(request.auth)
+    origen = get_or_404(accounts, payload.origin_id, "Cuenta origen no disponible")
+    destino = get_or_404(accounts, payload.destination_id, "Cuenta destino no disponible")
+
+    requested_amount = payload.amount
+    origin_debit = payload.amount
+    if origen.currency != destino.currency:
+        rates = _exchange_rates_map()
+        # Monto convertido exacto, redondeado a la moneda de destino.
+        requested_amount = _convert(
+            payload.amount, origen.currency, destino.currency, rates
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if requested_amount <= 0:
+            raise HttpError(400, "El monto es demasiado pequeño para la conversión")
+        # El cargo origen se deriva del crédito ya redondeado para no generar
+        # sobrante/faltante por la diferencia de redondeo entre monedas.
+        origin_debit = _convert(
+            requested_amount, destino.currency, origen.currency, rates
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    try:
+        with transaction.atomic():
+            # Re-bloqueo para integridad del balance al escribir.
+            try:
+                origen = Account.objects.select_for_update().get(
+                    pk=payload.origin_id,
+                    team_id__in=team_ids_for(request.auth),
+                )
+                destino = Account.objects.select_for_update().get(
+                    pk=payload.destination_id,
+                    team_id__in=team_ids_for(request.auth),
+                )
+            except Account.DoesNotExist:
+                raise HttpError(404, "Cuenta no disponible")
+
+            if origen.balance() < origin_debit:
+                raise HttpError(400, "No cuenta con suficientes fondos")
+
+            fecha = timezone.now()
+            # Abono (recibe) en la cuenta destino.
+            AccountMovement.objects.create(
+                account=destino,
+                amount=requested_amount,
+                reference=payload.reference,
+                tx_date=fecha,
+                mov_type=MovementType.TX,
+                created_by=request.auth,
+            )
+            # Cargo (entrega) en la cuenta origen.
+            AccountMovement.objects.create(
+                account=origen,
+                amount=-origin_debit,
+                reference=payload.reference,
+                tx_date=fecha,
+                mov_type=MovementType.TX,
+                created_by=request.auth,
+            )
+    except HttpError:
+        raise
+    except DatabaseError:
+        logger.exception(
+            "No se pudo realizar la transferencia %s -> %s del usuario %s",
+            payload.origin_id,
+            payload.destination_id,
+            request.auth.pk,
+        )
+        raise HttpError(500, "No se pudo realizar la transferencia")
+
+    return 202, {
+        "origin_id": origen.pk,
+        "destination_id": destino.pk,
+        "amount": origin_debit,
+        "destination_amount": requested_amount,
+        "reference": payload.reference,
+        "tx_date": fecha,
+        "origin_balance": origen.balance(),
+        "destination_balance": destino.balance(),
+    }
+
 
 
 @movements_router.get("/", response=list[AccountMovementOut])
