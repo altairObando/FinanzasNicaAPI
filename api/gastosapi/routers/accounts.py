@@ -130,25 +130,7 @@ def create_account(request, payload: AccountIn):
     return 201, new_account
 
 
-@router.get("/{id}", response=AccountOut)
-def get_account(request, id: int):
-    return get_or_404(_accounts(request.auth), id)
-
-
-@router.patch("/{id}", response=AccountOut)
-def update_account(request, id: int, payload: AccountUpdate):
-    account = get_or_404(_accounts(request.auth), id)
-    return apply_patch(account, payload)
-
-
-@router.delete("/{id}", response={204: None})
-def delete_account(request, id: int):
-    account = get_or_404(_accounts(request.auth), id)
-    account.delete()
-    return 204, None
-
-
-@router.post("/transfer", response={202: AccountTransferOut})
+@router.post("/transfer", response=AccountTransferOut)
 def transfer(request, payload: AccountTransfer):
     if payload.amount <= 0:
         raise HttpError(400, "El monto debe ser mayor a cero")
@@ -224,7 +206,7 @@ def transfer(request, payload: AccountTransfer):
         )
         raise HttpError(500, "No se pudo realizar la transferencia")
 
-    return 202, {
+    return {
         "origin_id": origen.pk,
         "destination_id": destino.pk,
         "amount": origin_debit,
@@ -235,6 +217,23 @@ def transfer(request, payload: AccountTransfer):
         "destination_balance": destino.balance(),
     }
 
+
+@router.get("/{id}", response=AccountOut)
+def get_account(request, id: int):
+    return get_or_404(_accounts(request.auth), id)
+
+
+@router.patch("/{id}", response=AccountOut)
+def update_account(request, id: int, payload: AccountUpdate):
+    account = get_or_404(_accounts(request.auth), id)
+    return apply_patch(account, payload)
+
+
+@router.delete("/{id}", response={204: None})
+def delete_account(request, id: int):
+    account = get_or_404(_accounts(request.auth), id)
+    account.delete()
+    return 204, None
 
 
 @movements_router.get("/", response=list[AccountMovementOut])

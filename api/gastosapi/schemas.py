@@ -199,7 +199,7 @@ class AccountTransfer(Schema):
     origin_id: int
     destination_id: int
     amount: Decimal
-    reference: str
+    reference: str | None = "INTERNAL TRANSFER"
     mov_type: str = 'TX'
     
 class AccountTransferOut(Schema):

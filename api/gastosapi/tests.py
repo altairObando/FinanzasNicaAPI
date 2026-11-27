@@ -153,3 +153,35 @@ class AccountApiTests(TestCase):
 
         self.assertEqual(response.status_code, 500)
         self.assertFalse(Account.objects.filter(team=self.team, name="Cuenta principal").exists())
+
+    def test_transfer_is_reachable_with_post(self):
+        origin_response = self.client.post(
+            "/api/accounts/",
+            self.payload(name="Origen"),
+            content_type="application/json",
+            **self.auth,
+        )
+        destination_response = self.client.post(
+            "/api/accounts/",
+            self.payload(name="Destino", opening_price="0.00"),
+            content_type="application/json",
+            **self.auth,
+        )
+        self.assertEqual(origin_response.status_code, 201)
+        self.assertEqual(destination_response.status_code, 201)
+
+        response = self.client.post(
+            "/api/accounts/transfer",
+            {
+                "origin_id": origin_response.json()["id"],
+                "destination_id": destination_response.json()["id"],
+                "amount": "25.00",
+                "reference": "Transferencia de prueba",
+            },
+            content_type="application/json",
+            **self.auth,
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["origin_balance"], "75.00")
+        self.assertEqual(response.json()["destination_balance"], "25.00")

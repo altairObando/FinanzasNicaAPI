@@ -11,9 +11,11 @@
             "program": "${workspaceFolder}/api/manage.py",
             "cwd": "${workspaceFolder}/api",
             "args": [
-                "runserver"
+                "runserver",
+                "0.0.0.0:9000"
             ],
-            "django": true
+            "django": true,
+            "envFile": "${workspaceFolder}/.env"
         }
     ]
 }
